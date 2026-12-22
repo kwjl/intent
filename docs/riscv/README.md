@@ -6,7 +6,7 @@ A local desktop renderer feature for inspecting Chipyard design evidence. It run
 
 In a desktop build from the modified frontend, use **Cmd+Shift+P** on macOS or **Ctrl+Shift+P** elsewhere. Search for **RISC-V workbench**. The panel starts empty. The palette command is scoped to the active workspace. A source link opens a relative file at its recorded line. A handoff writes a private note only when requested. Copy the packet to share it with an agent after inspection.
 
-For an isolated preview, use the saved **RISC-V local preview** service or run the following from the monorepo root. Use the reported port and append `/sandbox/riscv?state=failure&width=1080&fit=component` to the daemon.localhost origin. Other named states are `empty` and `parent`. The preview supports imports, local checks, replay, copy and review. The workspace file and note actions require the desktop tab.
+For an isolated preview, use the saved **RISC-V local preview** service or run the following from the monorepo root. Use the reported port and append `/sandbox/riscv?state=failure&width=1080&fit=component` to the daemon.localhost origin. Other named states are `empty`, `parent` and `cycles`. The preview supports imports, local checks, replay, copy and review. The workspace file and note actions require the desktop tab.
 
 ```sh
 make sandbox-status
@@ -15,6 +15,51 @@ make dev-sandbox-ui
 ```
 
 The template follows the configuration declarations in Chipyard revision `46d3f3917d30cbe87efc80e2089af16cc7c70f0c`, in `generators/chipyard/src/main/scala/config/RocketConfigs.scala` and `variables.mk`. The project and generator package are `chipyard`, with top `ChipTop`, model `chipyard.harness.TestHarness` and Verilator entry point `sims/verilator/Makefile`. The generated Scala places `WithNHugeCores(n)` before `AbstractConfig` in Config lookup order. The template's declared count is the only generator knob here. Actual resolved harts, bus widths, device attachment, clocks, resets and bindings require elaboration. The MMIO proposal is separate from this template. The demonstration devices and source locations are synthetic.
+
+## Run the Lean and Sail cycle experiment
+
+Choose **Lean 4 · Sail · RSI** in the workbench header or open the named preview with `?state=cycles&fit=component`. The [recorded run](../../packages/cloudlands-fe/src/features/riscv/cycles.json) comes from the standalone [TinyChip generator](../../scripts/riscv/Tiny.scala). The Rocket example has separate, synthetic data. Expand the rejected candidate for its first mismatch. Expand a theorem for its statement and audited axioms. In a workspace containing these sources, **Open in workspace** jumps to the recorded Lean line.
+
+The design has one hart, 32 integer registers, one clock, synchronous reset, a program loader and 256 words of asynchronous instruction RAM at `0x80000000`. The reset loader initializes the entire RAM before execution. Programs use aligned, straight-line, 32-bit encodings. The core implements ADD, SUB, SLL, SLT, SLTU, XOR, SRL, SRA, OR, AND, ADDI, SLTI, SLTIU, XORI, ORI and ANDI. An unsupported word raises a fault without committing. The harness stops on that signal. Branches, loads, stores, privileged state, architectural traps, interrupts, caches and a bus are outside this experiment. This is an RV64 integer subset with a standalone Chisel top. A full ISA and a Chipyard SoC remain future targets.
+
+### Frozen objective and result
+
+Reduce active clocks through the last retirement on **every** image. Match the ordered Sail trace exactly and pass the proof gates. Reset, image loading and observing the final fault are excluded. Both schedules run with identical inputs. A score measures cycles only. Combining fetch and execution can lengthen the critical path. An elapsed-time claim requires clock constraints and like-for-like timing results.
+
+| Frozen input | Retired | Separate fetch | Fused fetch | Sail comparison |
+|---|---:|---:|---:|---|
+| Edge values, all operations, x0 and overflow | 22 | 44 | 22 | Matched both |
+| Dependent additions | 64 | 128 | 64 | Matched both |
+| Validation image, seed 42, fills RAM | 256 | 512 | 256 | Matched both |
+| Total | 342 | 684 | 342 | Every retirement matched |
+
+The search space contains the two-clock parent, a one-clock candidate and a one-clock negative control. A second fault injection tests the transition checker. The validation image is deterministic, public and fixed separately from the directed tests. It carries no claim of blind evaluation. The candidate changes one elaboration parameter, `staged`. The eligibility decision requires all images and the negative controls, even when the aggregate score improves.
+
+### Evidence and trust boundaries
+
+| Layer | Executed check | Boundary |
+|---|---|---|
+| Component | [Extraction](../../scripts/riscv/extract.py) reads the two-state combinational Verilator JSON of the emitted IntegerUnit. Both accepted variants must have identical extracted logic. [Unit.lean](../../scripts/riscv/Unit.lean) proves register fields, legality and arithmetic for every supported encoding and arbitrary 64-bit operands. It also checks illegal zero and the sign-extension counterexample. | The small JSON translator and the RTL tools are trusted. The theorem quantifies over supported encodings. It does not prove rejection of every other encoding. |
+| Retirement | [Chip.lean](../../scripts/riscv/Chip.lean) proves `commit i = sail i` using the generated register accessors and the exact generated `execute_ITYPE` and `execute_RTYPE` declarations from [the pinned Sail translation](https://github.com/opencompl/sail-riscv-lean/tree/51c635c460125ac87955d061fcd902ce03b8011f). x0 reads zero and suppresses writes. | The proof shares the generated Sail register interface. The instruction dispatch, PC sequence and fetch schedule are modeled here. The separately versioned Sail executable provides the dynamic oracle. |
+| Chip model | Induction over any supported finite instruction list proves equality of the Sail state computations and PC/result traces after N fused or 2N staged ticks. [Audit.lean](../../scripts/riscv/Audit.lean) checks dependencies of ten results. The only permitted axioms are `propext`, `Classical.choice` and `Quot.sound`. | Apply to a valid initialized register state with an aligned, stable program fitting RAM. The model advances through its predecoded list. It makes no claim about arbitrary boot environments or instruction fetch faults. |
+| Emitted chip | [Transition checks](../../scripts/riscv/transition.py) use Yosys and Z3 on flattened RTL. For arbitrary current states, check reset, RAM loading and fetch, read ports, retirement, writeback, fault and next PC in one clock. Each design requires a satisfiable transition and an unsatisfiable violation query. There are 105 staged and 103 fused obligations. | These are separate symbolic checks with the ALU as a boundary. The connection between these queries, the Verilator translation and Lean induction still needs a single machine-checked refinement proof. |
+| Integration | [Harness](../../scripts/riscv/sim.cpp) and [measurement](../../scripts/riscv/measure.py) compare PC, word, destination and value at each retirement to the Sail simulator, including the full RAM boundary. | The tests cover three images. Physical timing, power, area and FPGA behavior remain unmeasured. |
+
+The zero-extension control retires `ADDI x1,x0,-1` as `0xfff` instead of `0xffffffffffffffff` on the first clock. It passes the positive-only chain. The separate PC+8 mutation must produce a symbolic counterexample. A missed control, incomplete trace, unsupported input, solver timeout or failed proof stops publication.
+
+### Reproduce and review
+
+From the monorepo root, the saved **RV64 Lean and Sail replay** command runs the second line below. The first line provisions an Apple silicon worktree with the pinned archives and a local Python environment. It requires GitHub CLI access for the public archives, a JDK, Python 3.11, zstd, a C++20 compiler, make and Z3 5.3.3. The first build downloads Scala and Chisel dependencies. The measured build used Lean 4.29.0, Sail 0.17.1, Chisel 6.7.0, firtool 1.62.1, Verilator 5.054 and Yosys 0.72.
+
+```sh
+bash scripts/riscv/setup.sh
+bash scripts/riscv/check.sh
+cmp .dev/rv/report.json packages/cloudlands-fe/src/features/riscv/cycles.json
+```
+
+Stop the saved command to cancel. Each run retains its RTL, extracted Lean definitions, solver inputs and outputs, ELF files, logs and traces under the printed `.dev/rv/attempt.*` directory. The previous receipt moves to `previous.json` before a new run. The fresh receipt appears only after all gates pass. In the panel, **Import JSON** accepts a matching replay in the emitter's field order. The display uses the frozen, checked-in evidence and executes no imported commands. Changed reports require a new experiment review.
+
+For promotion, pin an independent reviewer's public key, then choose **Explore candidates**. Copy the packet or save it to a private note. The reviewer reproduces the checks in an independent checkout and runs the existing `node docs/riscv/review.mjs packet.json` workflow below. The helper checks the report, current source hashes, transition counts, traces and selected candidate before signing. Human independence and key ownership require external confirmation. Only a matching signature enables **Apply to draft**. It changes the displayed and exported TinyChip constructor. **Restore parent** returns to `staged = true`. The generator source stays unchanged. Require a new proof run and independent review for each subsequent design change.
 
 ## Try the failure
 
@@ -58,7 +103,7 @@ The ten owners below contributed independent design input, including the archite
 | Verilator | Keep target cycle separate from architectural order. Step or replay the recorded window. | Reach hart 1, order 3, cycle 43. Missing coverage remains incomplete. | Run the real harness, retain logs on cancellation and require completion after PASS. Add bounded waveform capture. |
 | FireSim | Keep board, image, expected/observed ABI, milestone and report together. Flag a stale build or driver. | Missing evidence stays empty. ABI mismatch requires review. No allocation path exists. | Validate driver and bridges before allocation. Verify guest boot, checksum, timeout and resource release on an approved host. |
 | Hammer | Keep stage, corner, setup and hold separate. Preserve the report path for investigation. | Negative hold must remain visible with positive setup. Never infer signoff. | Require complete SRAM views, constraints, endpoint reports and like-for-like PPA comparisons. |
-| Lean Proof and RSI | Show theorem, assumptions, audit and RTL correspondence independently. Restrict local promotion to the address draft. | Require a matching reviewer signature and deterministic replay. Reject changed evidence and restore the parent. | Check axiom policy and RTL refinement in Lean. A FIFO dropping C during full replacement must fail. No PPA promotion without comparable evidence. |
+| Lean Proof and RSI | Show theorem, assumptions, audit and RTL correspondence independently. Restrict local promotion to the address or TinyChip schedule draft. | Require a matching reviewer signature and deterministic replay. Reject changed evidence and restore the parent. | Close the sequential RTL refinement in Lean. A FIFO dropping C during full replacement must fail. No PPA promotion without comparable evidence. |
 
 ## Interaction flows
 
