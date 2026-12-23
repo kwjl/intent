@@ -156,19 +156,39 @@ def load_changes(report, verilog):
 
 
 def feedback(run, attempt):
-    require(re.fullmatch("[a-f0-9]{32}", attempt), "Invalid feedback attempt")
-    parent = run / "layout" / attempt
-    require(not parent.is_symlink(), "Unexpected feedback path")
-    status = parent / "status.json"
-    digest = sha(status)
-    source = json.loads(status.read_text())
-    require(source["status"] == "violations" and source["repairLoads"] is True
-            and source["electricalClean"] is False and "feedback" not in source,
-            "Expected a first load repair with extracted electrical violations")
-    audit(run, attempt)
-    changes = load_changes((parent / "electrical.rpt").read_text(), (parent / "routed.v").read_text())
-    require(sha(status) == digest, "Layout changed while reading feedback")
-    return dict(attempt=attempt, sourceSha256=digest, changes=changes)
+    """Rebuild the cumulative edits from the measured loads, oldest first."""
+    history = []
+    seen = set()
+    while True:
+        require(re.fullmatch("[a-f0-9]{32}", attempt), "Invalid feedback attempt")
+        require(attempt not in seen, "Cyclic layout feedback")
+        seen.add(attempt)
+        parent = run / "layout" / attempt
+        require(not parent.is_symlink(), "Unexpected feedback path")
+        status = parent / "status.json"
+        digest = sha(status)
+        source = json.loads(status.read_text())
+        require(source["status"] == "violations" and source["repairLoads"] is True
+                and source["electricalClean"] is False,
+                "Expected a load repair with extracted electrical violations")
+        _audit_files(run, attempt, source)
+        edits = load_changes((parent / "electrical.rpt").read_text(), (parent / "routed.v").read_text())
+        require(sha(status) == digest, "Layout changed while reading feedback")
+        history.append((attempt, digest, source.get("feedback"), edits))
+        if "feedback" not in source:
+            break
+        attempt = source["feedback"]["attempt"]
+
+    # Each fresh route starts at the original mapped netlist. Never discard a
+    # previous fix, or replay an edit solely because it appeared in a receipt.
+    plan = None
+    changes = []
+    for attempt, digest, previous, edits in reversed(history):
+        require(previous == plan, "Changed layout feedback")
+        changes = changes + edits
+        require(len(set(changes)) == len(changes), "Repeated driver repair")
+        plan = dict(attempt=attempt, sourceSha256=digest, changes=changes)
+    return plan
 
 
 def check_feedback(run, result):
@@ -395,11 +415,9 @@ def check_measurements(work, result):
     require(all(measured[k] == result[k] for k in measured), "Changed physical measurements")
 
 
-def audit(run, attempt):
-    """Check the saved evidence, including files too large or binary for the renderer."""
-    require(re.fullmatch("[a-f0-9]{32}", attempt), "Invalid layout ID")
+def _audit_files(run, attempt, result):
+    """Verify one layout's files. The caller validates its repair history."""
     work = run / "layout" / attempt
-    result = json.loads((work / "status.json").read_text())
     require(result["schema"] == "intent.riscv.layout.v1" and result["attempt"] == attempt and
             result["top"] == "TinyChip" and result["signoff"] is False and
             result["corner"] == CORNER and result["periodNs"] == PERIOD_NS and
@@ -407,7 +425,6 @@ def audit(run, attempt):
     require(sha(work / NETLIST) == result["netlistSha256"] and sha(work / CONSTRAINTS) == SDC
             and sha(work / "route.tcl") == result["scriptSha256"], "Changed layout inputs")
     require({n: sha(work / n) for n in OUTPUTS} == result["files"], "Changed layout output")
-    check_feedback(run, result)
     check_measurements(work, result)
     stream = json.loads((work / "streamout.json").read_text())
     drc = result["drc"]
@@ -427,6 +444,15 @@ def audit(run, attempt):
         require(sha(run / name) == checked["gateHashes"][name], "Wrong replay input " + name)
     compare_samples(replay)
     require(result["status"] == ("complete" if clean(result) else "violations"), "Invalid outcome")
+
+
+def audit(run, attempt):
+    """Check the saved evidence, including files too large or binary for the renderer."""
+    require(re.fullmatch("[a-f0-9]{32}", attempt), "Invalid layout ID")
+    work = run / "layout" / attempt
+    result = json.loads((work / "status.json").read_text())
+    _audit_files(run, attempt, result)
+    check_feedback(run, result)
     print(result["schedule"], result["status"], "verified", work / "status.json")
     return clean(result)
 

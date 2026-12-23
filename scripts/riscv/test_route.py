@@ -101,10 +101,10 @@ _76607_/ZN 59.36 72.61 -13.25 (VIOLATED)"""
             status.write_text(json.dumps(source))
             (parent / "electrical.rpt").write_text("_48770_/Z 60.73 62.18 -1.45 (VIOLATED)")
             (parent / "routed.v").write_text(" CLKBUF_X1 _48770_ (.A(a), .Z(z));")
-            with patch.object(route, "audit", side_effect=ValueError("Changed layout output")):
+            with patch.object(route, "_audit_files", side_effect=ValueError("Changed layout output")):
                 with self.assertRaisesRegex(ValueError, "Changed layout output"):
                     route.feedback(run, attempt)
-            with patch.object(route, "audit", return_value=False):
+            with patch.object(route, "_audit_files"):
                 plan = route.feedback(run, attempt)
                 result = dict(attempt="b" * 32, repairLoads=True, feedback=plan)
                 route.check_feedback(run, result)
@@ -117,6 +117,49 @@ _76607_/ZN 59.36 72.61 -13.25 (VIOLATED)"""
                         route.check_feedback(run, result)
             with self.assertRaises(ValueError):
                 route.feedback(run, "../wrong")
+
+    def test_new_overloads_preserve_all_audited_repairs_in_order(self):
+        with TemporaryDirectory() as tmp, patch.object(route, "_audit_files") as audit:
+            run = Path(tmp)
+            first, second, third = ("a" * 32, "b" * 32, "c" * 32)
+
+            def write(attempt, report, verilog, **fields):
+                d = run / "layout" / attempt
+                d.mkdir(parents=True)
+                (d / "electrical.rpt").write_text(report)
+                (d / "routed.v").write_text(verilog)
+                status = d / "status.json"
+                status.write_text(json.dumps(dict(status="violations", repairLoads=True,
+                                                  electricalClean=False, **fields)))
+                return status
+
+            a = write(first, "_94865_/Q 60.73 146.87 -86.14 (VIOLATED)",
+                      " DFF_X1 _94865_ (.D(d), .Q(q));")
+            initial = route.feedback(run, first)
+            write(second, "_77116_/Z 60.73 78.95 -18.22 (VIOLATED)\n"
+                  "_84835_/Z 60.65 71.16 -10.51 (VIOLATED)",
+                  " CLKBUF_X1 _77116_ (.A(i), .Z(z));\n BUF_X1 _84835_ (.A(j), .Z(o));",
+                  feedback=initial)
+            audit.reset_mock()
+            plan = route.feedback(run, second)
+            self.assertEqual([c.args[1] for c in audit.call_args_list], [second, first])
+            self.assertEqual(plan["changes"], ["_94865_/Q DFF_X1 +BUF_X4",
+                                               "_77116_/Z CLKBUF_X1 CLKBUF_X2",
+                                               "_84835_/Z BUF_X1 BUF_X2"])
+            result = dict(attempt=third, repairLoads=True, feedback=plan)
+            route.check_feedback(run, result)
+            with self.assertRaisesRegex(ValueError, "Changed layout feedback"):
+                route.check_feedback(run, dict(result, feedback=dict(plan, changes=plan["changes"][1:])))
+            write(third, "_94865_/Q 60.73 146.87 -86.14 (VIOLATED)",
+                  " DFF_X1 _94865_ (.D(d), .Q(q));", feedback=plan)
+            with self.assertRaisesRegex(ValueError, "Repeated driver repair"):
+                route.feedback(run, third)
+            a.write_text(a.read_text() + "\n")
+            with self.assertRaisesRegex(ValueError, "Changed layout feedback"):
+                route.feedback(run, second)
+            a.write_text(json.dumps(dict(json.loads(a.read_text()), feedback=plan)))
+            with self.assertRaisesRegex(ValueError, "Cyclic layout feedback"):
+                route.feedback(run, second)
 
     def test_reaudit_matches_logged_changes_to_the_repair_plan(self):
         with TemporaryDirectory() as tmp:
