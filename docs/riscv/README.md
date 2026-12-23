@@ -96,7 +96,9 @@ The [Hammer stage](../../scripts/riscv/physical.py) resolves a 10 ns constraint 
 
 Run **Hammer** or **Hammer + FireSim** in a trusted workspace. Keep the design ID printed in the workbench. Under **Open run by ID**, paste that ID to restore a previous design. After mapped simulation passes, choose **Place and route**. The command takes the verified Hammer netlist, SDC, RTL trace, program and harness. The synthesis report stays unchanged. Each OpenROAD attempt gets a separate directory under `layout/`. **Cancel** keeps partial logs. **Open last layout** opens that design's most recent completed export, including any reported violations.
 
-The optional setup uses Docker, the GitHub CLI for public platform views and a local Python 3.11 environment for KLayout. It pins the ORFS image by digest and checks the individual library and rule file hashes. Apple Silicon uses a native OpenROAD package with the same ORFS views. Run one layout at a time on memory-constrained hosts. During implementation the container has no network and mounts only the attempt directory.
+The optional setup uses Docker, the GitHub CLI for public platform views and a local Python 3.11 environment for KLayout. It pins the ORFS image by digest and checks the individual library and rule file hashes. Apple Silicon uses a native OpenROAD package with the same ORFS views. During implementation the container has no network and mounts only the attempt directory.
+
+The workbench and CLI share one OpenROAD slot per checkout. Detailed routing can exceed 4 GiB per core. Other layouts wait until OpenROAD exits, while replay, GDS export and saved checks can proceed independently. Cancel a queued run with Stop. If Docker exits with code 137, check for an out-of-memory event and other checkouts using the same Docker host. An interrupted route needs a fresh layout attempt.
 
 ```sh
 # From the repository root after the local setup above

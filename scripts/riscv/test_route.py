@@ -3,7 +3,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
 from unittest.mock import patch
+import fcntl
 import json
+import sys
 
 import route
 import streamout
@@ -31,6 +33,24 @@ tns max 0.000
 tns min 0.000
 TinyChip stage complete
 """
+
+    def test_router_slot_serializes_attempts_and_releases_on_interrupt(self):
+        with TemporaryDirectory() as tmp, patch.object(route, "TOOLS", Path(tmp)):
+            with (Path(tmp) / "openroad.lock").open("a") as contender:
+                with self.assertRaises(KeyboardInterrupt), route.router_slot():
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    raise KeyboardInterrupt
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_router_exit_137_retains_the_stage_and_memory_diagnostic(self):
+        with TemporaryDirectory() as tmp:
+            result = {"stages": []}
+            command = [sys.executable, "-c", "print('TinyChip stage floorplan'); raise SystemExit(137)"]
+            with self.assertRaisesRegex(ValueError, "exit 137.*memory"):
+                route.invoke(Path(tmp), command, result)
+            self.assertEqual(result["dockerExitCode"], 137)
+            self.assertEqual(result["stages"], ["floorplan"])
 
     def test_use_extracted_timing_and_both_rule_checks(self):
         data = dict(route.metrics(self.log), constraintsClean=True, electricalClean=True,

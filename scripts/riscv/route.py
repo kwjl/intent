@@ -1,6 +1,8 @@
 """Rehearse physical implementation of a verified TinyChip block on open Nangate45."""
 import argparse
 from collections import Counter
+from contextlib import contextmanager
+import fcntl
 import json
 import math
 import os
@@ -80,6 +82,20 @@ def save(work, result):
     pending.replace(work / "status.json")
 
 
+@contextmanager
+def router_slot():
+    # All local variants share Docker's memory budget. Leave the lock file in
+    # place so every waiter, including a new process after cancellation, uses
+    # the same inode. Closing the descriptor releases the lock.
+    with (TOOLS / "openroad.lock").open("a") as slot:
+        try:
+            fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Waiting for the active OpenROAD layout in this checkout", flush=True)
+            fcntl.flock(slot, fcntl.LOCK_EX)
+        yield
+
+
 def invoke(work, command, result):
     print("OpenROAD", work, flush=True)
     result["command"] = command
@@ -98,7 +114,12 @@ def invoke(work, command, result):
                     elif line.startswith(("[ERROR", "Error:", "docker:", "TinyChip violations",
                                           "[INFO DRT-0195]", "[INFO DRT-0199]", "[INFO GRT-0102]")):
                         print(line.strip(), flush=True)
-                require(process.wait() == 0, "OpenROAD failed. Inspect route.log")
+                code = process.wait()
+                result["dockerExitCode"] = code
+                if code == 137:
+                    raise ValueError("OpenROAD was killed (Docker exit 137). Check Docker memory "
+                                     "and the OOM event log before starting a new layout.")
+                require(code == 0, f"OpenROAD failed (Docker exit {code}). Inspect route.log")
             except BaseException:
                 if process.poll() is None:
                     process.terminate()
@@ -125,7 +146,12 @@ exec stdbuf -oL -eL openroad -no_init -no_splash -threads 4 -exit route.tcl"""
                "-e", "TINY_SCHEDULE=" + result["schedule"],
                "-e", "REPAIR_LOADS=" + ("1" if result.get("repairLoads") else "0"),
                "-v", f"{work}:/work", "-w", "/work", "--entrypoint", "bash", image, "-c", shell]
-    invoke(work, command, result)
+    with router_slot():
+        # A queued attempt may have waited for another layout for a long time.
+        for name, key in ((NETLIST, "netlistSha256"), (CONSTRAINTS, "sdcSha256"),
+                          ("route.tcl", "scriptSha256")):
+            require(sha(work / name) == result[key], "Changed queued routing input " + name)
+        invoke(work, command, result)
     collect(work, result)
 
 
