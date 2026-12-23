@@ -19,8 +19,8 @@ PERIOD_NS = 10
 VERILATOR = TOOLS.parent / "env/bin/verilator-cli"
 BLOCKED = {
     "pdk": "Only the public Nangate45 typical Liberty view is provisioned. No signoff PDK.",
-    "par": "No physical views, floorplan or place-and-route tool configured.",
-    "sta": "No STA run, extracted parasitics or setup and hold corners. ABC delay is a mapping estimate.",
+    "par": "Site layout requires approved physical views. OpenROAD rehearsal is separate.",
+    "sta": "Multicorner timing is unavailable at mapping. ABC delay is an estimate.",
     "drc": "No routed layout or qualified design rule deck.",
     "lvs": "No extracted layout netlist or LVS deck.",
     "power": "No routed parasitics, activity window or power integrity analysis.",
@@ -182,7 +182,19 @@ write_verilog -noattr -noexpr -nohex -nodec /work/TinyChip.mapped.v
                                reason=f"{top['num_cells']} mapped cells, {flops} flip-flops. RAM uses logic and registers.")
 
 
-def simulate_mapped(folder, work, result, stages):
+def compare_samples(work):
+    expected = (work / "samples.txt").read_text().splitlines()
+    actual = (work / "mapped.txt").read_text().splitlines()
+    if not expected or not expected[-1].endswith(" 0 1") or len(expected) != len(actual):
+        raise ValueError("Incomplete RTL or gate trace")
+    for cycle, (rtl, gate) in enumerate(zip(expected, actual), 1):
+        # Idle data is unspecified. Retirement and fault must agree even on a stall.
+        if rtl != gate and not (rtl.endswith(" 0 0") and gate.endswith(" 0 0")):
+            raise ValueError(f"Mapped gate mismatch at cycle {cycle}. RTL {rtl}, gates {gate}")
+    return len(actual)
+
+
+def simulate_mapped(folder, work, result, stages, *, lint_config=None):
     """Replay the RTL testbench with zero-delay cell models from the same Liberty view."""
     netlist = work / "TinyChip.mapped.v"
     models = work / "cells.v"
@@ -197,26 +209,19 @@ def simulate_mapped(folder, work, result, stages):
                        stdout=log, stderr=subprocess.STDOUT, check=True, timeout=45)
         subprocess.run([VERILATOR, "--cc", "--exe", "--build", "-j", "4", "--top-module", "TinyChip",
                         "--trace-vcd", "--trace-depth", "1", "--assert", "-Mdir", "obj_mapped",
-                        netlist.name, models.name, "dv.cpp"], cwd=work,
+                        *([lint_config.name] if lint_config else []), netlist.name, models.name, "dv.cpp"], cwd=work,
                        stdout=log, stderr=subprocess.STDOUT, check=True, timeout=360)
         with (work / "mapped.txt").open("w") as samples:
             subprocess.run(["obj_mapped/VTinyChip"], cwd=work, stdout=samples, stderr=log,
                            check=True, timeout=30)
-    expected = (work / "samples.txt").read_text().splitlines()
-    actual = (work / "mapped.txt").read_text().splitlines()
-    if not expected or not expected[-1].endswith(" 0 1") or len(expected) != len(actual):
-        raise ValueError("Incomplete RTL or gate trace")
-    for cycle, (rtl, gate) in enumerate(zip(expected, actual), 1):
-        # Idle data is unspecified. Retirement and fault must agree even on a stall.
-        if rtl != gate and not (rtl.endswith(" 0 0") and gate.endswith(" 0 0")):
-            raise ValueError(f"Mapped gate mismatch at cycle {cycle}. RTL {rtl}, gates {gate}")
+    cycles = compare_samples(work)
     if (sha(netlist) != result["netlistSha256"] or sha(LIB) != LIB_SHA or
             any(sha(work / name) != sha(folder / name) for name in ("program.hex", "dv.cpp", "samples.txt"))):
         raise ValueError("Inputs changed during gate simulation")
     result["gateHashes"] = {name: sha(work / name) for name in
                             ("program.hex", "dv.cpp", "cells.v", "samples.txt", "mapped.txt", "waves.vcd")}
     stages["gates"].update(status="passed", report="mapped.txt",
-                          reason=f"Zero-delay Verilator matched RTL through the stop fault in {len(actual)} cycles.")
+                          reason=f"Zero-delay Verilator matched RTL through the stop fault in {cycles} cycles.")
 
 
 def run(folder):

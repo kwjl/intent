@@ -92,6 +92,38 @@ Inspect `firesim/manifest.json` and run `python3 -B "$run/firesim/firesim.py" ch
 
 The [Hammer stage](../../scripts/riscv/physical.py) resolves a 10 ns constraint at 1.1 V and 25 °C. Yosys maps the emitted RTL. Verilator replays the program using zero-delay cell functions derived from the same Liberty file. The comparison checks stalls, retirement values and the terminal fault. This is workload verification. Formal equivalence and timing closure remain open. Inspect `physical/status.json` for status and missing evidence, and the named attempt directory for the mapped netlist, SDC and gate waveform.
 
+### Rehearse a block layout on Nangate45
+
+Run **Hammer** or **Hammer + FireSim** in a trusted workspace. Keep the design ID printed in the workbench. Under **Open run by ID**, paste that ID to restore a previous design. After mapped simulation passes, choose **Place and route**. The command takes the verified Hammer netlist, SDC, RTL trace, program and harness. The synthesis report stays unchanged. Each OpenROAD attempt gets a separate directory under `layout/`. **Cancel** keeps partial logs. **Open last layout** opens that design's most recent completed export, including any reported violations.
+
+The optional setup uses Docker, the GitHub CLI for public platform views and a local Python 3.11 environment for KLayout. It pins the ORFS image by digest and checks the individual library and rule file hashes. Apple Silicon uses a native OpenROAD package with the same ORFS views. Run one layout at a time on memory-constrained hosts. During implementation the container has no network and mounts only the attempt directory.
+
+```sh
+# From the repository root after the local setup above
+python3.11 -B scripts/riscv/route.py --setup
+python3 -B scripts/riscv/design.py --name Orbit --schedule fetch --program edges --flow physical
+run=".dev/designs/$(cat .dev/designs/latest)"
+python3 -B scripts/riscv/route.py "$run"
+python3 -B scripts/riscv/route.py "$run" --check
+```
+
+Use the specific printed run directory instead of `latest` when building in parallel. An explicit `--attempt` takes 32 lowercase hexadecimal characters. The [runner](../../scripts/riscv/route.py) rejects stale synthesis inputs and existing attempt directories. If the router succeeded and a later check failed, `python3 -B scripts/riscv/route.py "$run" --retry-checks "$failed_attempt"` rechecks a trusted local export in a fresh directory and records the source attempt. A retry cannot bypass an incomplete routing stage. For a changed design or floorplan start a new layout.
+
+If `electrical.rpt` lists overloaded pins, select **Repair loads and reroute** or run `python3 -B scripts/riscv/route.py "$run" --repair-loads`. This creates another layout from the same synthesis inputs. It adds buffering and resizing after global routing with a 30% capacitance margin and a 15% slew margin, then repeats placement checks, updates the guides and runs detailed routing. Compare the pre-route estimates in `before-repair.rpt` and `after-repair.rpt` with the final extracted reports. The 10 ns clock and library limits are unchanged. A clean estimate alone cannot pass. A specialist handoff includes the selected layout ID and GDS hash when a layout is open.
+
+The [OpenROAD recipe](../../scripts/riscv/route.tcl) uses a 500 × 500 µm block, nominal 5 µm inset, metal2–metal10 signal routing, a power grid, clock tree, setup and hold repair, detailed routing, fill cells and OpenRCX extraction. The 10 ns test clock uses 0.1 ns uncertainty, 0–1 ns I/O delays and 5 fF output loads. The RTL RAM maps to standard cells. The density plot counts functional cell origins per bin, excluding fillers and taps. It does not measure routing congestion or occupied area.
+
+| Evidence in the attempt | How to interpret it |
+|---|---|
+| `route.log`, `routed.def`, `routed.spef`, `setup.rpt`, `hold.rpt`, `constraints.rpt`, `electrical.rpt` | OpenROAD checks connectivity and reports router violations. OpenSTA uses extracted parasitics at one typical corner. Inspect the worst setup and hold paths separately, including total negative slack. |
+| `routed.v`, `replay/mapped.txt`, `replay/waves.vcd`, `replay/gates.log` | Verilator compares the zero-delay routed logic with the original RTL through the terminal fault. Only deliberate open outputs of individual clock balancing loads get a line-specific missing-pin exception. Select **routed.v** on the waveform to keep the RTL cursor. |
+| `TinyChip.gds`, `TinyChip.lyrdb`, `streamout.json` | [KLayout](../../scripts/riscv/streamout.py) checks the placed component counts, merges cell geometry, reopens the GDS, compares geometry and runs the public FreePDK45 deck. Inspect the rule database alongside the GDS. |
+| `status.json` | `complete` requires clean routing, timing, constraint and electrical reports, matched replay and zero research DRC markers. `violations` preserves a reviewable export and returns nonzero. `failed` leaves the previous layout pointer intact. `--check` rechecks the stored hashes and measurements, including the binary files, without rerunning the tools. |
+
+These are **block-level research results**. Every receipt keeps `signoff: false`. The public deck has limited coverage, including known via enclosure limitations. The replay does not model delays or prove equivalence. Keep the parent configuration until the intended process, memory macros, I/O, power grid, multicorner timing, DFT, formal equivalence, foundry DRC, LVS and power integrity have independent evidence.
+
+### Plan implementation on a qualified site
+
 The [implementation planner](../../scripts/riscv/implementation.py) verifies the RTL and gate artifacts, builds Hammer's dependency graph and checks a dry run for placement, routing, formal comparison, timing, power, DRC and LVS. It adds the post-route formal and timing prerequisites missing from Hammer 1.2's generated rules. Local plans use a placeholder technology and cannot qualify a design for fabrication.
 
 On an approved host with Hammer on PATH, supply a trusted flat project with the actual technology, clocks, tools, physical constraints, simulation activity and verification decks. Keep the site environment and a fresh output directory outside the workspace. Use paths without whitespace or make metacharacters. The planner binds the verified RTL as the final input layer. The site flow must resynthesize for its own library.
@@ -109,7 +141,7 @@ The template follows the configuration declarations in Chipyard revision `46d3f3
 
 ## Run the Lean and Sail cycle experiment
 
-Choose **Lean 4 · Sail · RSI** in the workbench header or open the named preview with `?state=cycles&fit=component`. The [recorded run](../../packages/cloudlands-fe/src/features/riscv/cycles.json) comes from the standalone [TinyChip generator](../../scripts/riscv/Tiny.scala). The Rocket example has separate, synthetic data. Expand the rejected candidate for its first mismatch. Expand a theorem for its statement and audited axioms. In a workspace containing these sources, **Open in workspace** jumps to the recorded Lean line.
+Choose **Lean 4 · Sail · RSI** in the workbench header or open the named preview with `?state=cycles&fit=component`. The recorded run in `packages/cloudlands-fe/src/features/riscv/cycles.json` comes from the standalone [TinyChip generator](../../scripts/riscv/Tiny.scala). The Rocket example has separate, synthetic data. Expand the rejected candidate for its first mismatch. Expand a theorem for its statement and audited axioms. In a workspace containing these sources, **Open in workspace** jumps to the recorded Lean line.
 
 The design has one hart, 32 integer registers, one clock, synchronous reset, a program loader and 256 words of asynchronous instruction RAM at `0x80000000`. The reset loader initializes the entire RAM before execution. Programs use aligned, straight-line, 32-bit encodings. The core implements ADD, SUB, SLL, SLT, SLTU, XOR, SRL, SRA, OR, AND, ADDI, SLTI, SLTIU, XORI, ORI and ANDI. An unsupported word raises a fault without committing. The harness stops on that signal. Branches, loads, stores, privileged state, architectural traps, interrupts, caches and a bus are outside this experiment. This is an RV64 integer subset with a standalone Chisel top. A full ISA and a Chipyard SoC remain future targets.
 
@@ -154,13 +186,13 @@ For promotion, pin an independent reviewer's public key, then choose **Explore c
 
 ## Try the failure
 
-The [example bundle](../../packages/cloudlands-fe/src/features/riscv/example.json) contains illustrative input IDs, excerpts and normalized events. No simulator produced it. Choose **DualRocketConfig**. Both UART and Status cover `0x40001000`. Click **Trace mismatch**. Hart 1 revisits PC `0x80000004` at retirement 3. Spike writes 1 and the RTL fixture writes 0 to x5 at cycle 43. Select **status → Sources** to find the associated RTL excerpt. This is a clue to investigate, with no causal claim about the overlap.
+The example bundle in `packages/cloudlands-fe/src/features/riscv/example.json` contains illustrative input IDs, excerpts and normalized events. No simulator produced it. Choose **DualRocketConfig**. Both UART and Status cover `0x40001000`. Click **Trace mismatch**. Hart 1 revisits PC `0x80000004` at retirement 3. Spike writes 1 and the RTL fixture writes 0 to x5 at cycle 43. Select **status → Sources** to find the associated RTL excerpt. This is a clue to investigate, with no causal claim about the overlap.
 
 Choose **RSI** and **Explore candidates**. Timer blocks the first page. The best candidate places Status at `0x40003000`. The star marks the best legal improvement. Later clear pages are farther away. Check that switching back to the parent shows matching events. Tab and Shift+Tab move among controls. Arrow keys move between tabs. Enter and Space activate buttons.
 
 ## Data agreement v1
 
-The [runtime schema](../../packages/cloudlands-fe/src/features/riscv/run.ts) and example define the exchange format. Use UTF-8 JSON up to 2 MiB. Always set `synthetic: true` for fabricated inputs. Omitted synthetic markers mean imported, with no trust or execution implied.
+The runtime schema in `packages/cloudlands-fe/src/features/riscv/run.ts` and example define the exchange format. Use UTF-8 JSON up to 2 MiB. Always set `synthetic: true` for fabricated inputs. Omitted synthetic markers mean imported, with no trust or execution implied.
 
 - `intent.riscv.v1` carries revision and 1–12 ordered variants with unique run names. Each has config, core count (1–64), build SHA-256, run, seed, tools, devices, one movable name, firmware and source maps. Paths are workspace-relative and reject parent segments. Hashes use 64 lowercase hex digits. Addresses and values are hex strings. Ranges are half-open with a positive byte size, in a single flat physical address space. Supply every occupied and reserved range relevant to the search.
 - The firmware contract records ELF SHA-256, ISA, ABI, entry, program and a SHA-256 for shared inputs. Derive the last digest from identical initial state, entry policy, ISA, memory map, seed, privilege settings, external stimuli and comparison policy. Local binary inspection checks ELF magic, class, little-endian RISC-V executable identity, entry and digest up to 32 MiB. It does not execute code or establish segment safety.
