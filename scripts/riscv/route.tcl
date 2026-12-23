@@ -96,6 +96,41 @@ if {[info exists ::env(REPAIR_LOADS)] && $::env(REPAIR_LOADS) eq "1"} {
     repair_design -cap_margin 40 -slew_margin 20
     repair_timing -hold -hold_margin 0.06 -max_buffer_percent 60
     detailed_placement
+    # Only use feedback on a fresh run of the same design. Recheck each
+    # driver in the live database before the incremental guide update.
+    if {[info exists ::env(TINY_CHANGES)] && $::env(TINY_CHANGES) ne ""} {
+        foreach {pin expected change} $::env(TINY_CHANGES) {
+            lassign [split $pin /] name port
+            set inst [$block findInst $name]
+            if {$inst eq "NULL" || [[$inst getMaster] getName] ne $expected} {
+                error "Changed driver at $pin, expected $expected"
+            }
+            set terminal [$inst findITerm $port]
+            set net [$terminal getNet]
+            if {[[$terminal getMTerm] getIoType] ne "OUTPUT" || [$net getSigType] ne "SIGNAL"} {
+                error "Expected a signal driver at $pin"
+            }
+            if {$change eq "+BUF_X4"} {
+                lassign [$inst getLocation] x y
+                set point [list [expr {double($x)/$dbu}] [expr {double($y)/$dbu}]]
+                insert_buffer -buffer_name loadfix_ -net_name loadfix_net_ \
+                    -net [$net getName] -buffer_cell BUF_X4 -location $point
+                set loads [[$terminal getNet] getITerms]
+                if {[llength $loads] != 2} {error "Buffer insertion failed at $pin"}
+                foreach term $loads {
+                    set cell [$term getInst]
+                    if {[$cell getName] ne $name && [[$cell getMaster] getName] ne "BUF_X4"} {
+                        error "Unexpected receiver for $pin"
+                    }
+                }
+            } else {
+                replace_cell $name $change
+                if {[[$inst getMaster] getName] ne $change} {error "Resize failed at $pin"}
+            }
+            puts "TinyChip change $pin $expected $change"
+        }
+        detailed_placement
+    }
     check_placement -verbose
     global_connect
     global_route -end_incremental -congestion_iterations 40

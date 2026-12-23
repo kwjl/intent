@@ -52,6 +52,78 @@ TinyChip stage complete
             self.assertEqual(result["dockerExitCode"], 137)
             self.assertEqual(result["stages"], ["floorplan"])
 
+    def test_extracted_loads_select_only_supported_drivers_once(self):
+        verilog = """ CLKBUF_X1 _48770_ (.A(net20934), .Z(_21103_));
+ BUF_X2 _51237_ (.A(_20674_), .Z(_22251_));
+ DFF_X1 _94865_ (.D(_01626_), .Q(d));
+ INV_X2 other (.A(i), .ZN(o));"""
+        report = """max slew
+_94865_/Q   0.20 0.28 -0.09 (VIOLATED)
+max capacitance
+_94865_/Q  60.73 146.87 -86.14 (VIOLATED)
+_48770_/Z  60.73 62.18 -1.45 (VIOLATED)
+_51237_/Z 121.15 122.30 -1.14 (VIOLATED)
+other/ZN 100 75 25 (MET)"""
+        self.assertEqual(route.load_changes(report, verilog),
+                         ["_48770_/Z CLKBUF_X1 CLKBUF_X2", "_51237_/Z BUF_X2 BUF_X4",
+                          "_94865_/Q DFF_X1 +BUF_X4"])
+        for pin in ("other/ZN", "missing/Z", "_94865_/D", "_48770_/A", "[bad]/Z"):
+            with self.subTest(pin=pin), self.assertRaises(ValueError):
+                route.load_changes(report + "\n" + pin + " 1 2 -1 (VIOLATED)", verilog)
+        with self.assertRaises(ValueError):
+            route.load_changes("", verilog)
+
+    def test_feedback_requires_an_audited_source_and_matching_plan(self):
+        with TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            attempt = "a" * 32
+            parent = run / "layout" / attempt
+            parent.mkdir(parents=True)
+            status = parent / "status.json"
+            source = dict(status="violations", repairLoads=True, electricalClean=False)
+            status.write_text(json.dumps(source))
+            (parent / "electrical.rpt").write_text("_48770_/Z 60.73 62.18 -1.45 (VIOLATED)")
+            (parent / "routed.v").write_text(" CLKBUF_X1 _48770_ (.A(a), .Z(z));")
+            with patch.object(route, "audit", side_effect=ValueError("Changed layout output")):
+                with self.assertRaisesRegex(ValueError, "Changed layout output"):
+                    route.feedback(run, attempt)
+            with patch.object(route, "audit", return_value=False):
+                plan = route.feedback(run, attempt)
+                result = dict(attempt="b" * 32, repairLoads=True, feedback=plan)
+                route.check_feedback(run, result)
+                with self.assertRaises(ValueError):
+                    route.check_feedback(run, dict(result, feedback=dict(plan, changes=[])))
+                for change in (dict(repairLoads=False), dict(electricalClean=True),
+                               dict(feedback=plan), dict(status="failed"), dict(run="other")):
+                    status.write_text(json.dumps(dict(source, **change)))
+                    with self.subTest(change=change), self.assertRaises(ValueError):
+                        route.check_feedback(run, result)
+            with self.assertRaises(ValueError):
+                route.feedback(run, "../wrong")
+
+    def test_reaudit_matches_logged_changes_to_the_repair_plan(self):
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "routed.def").write_text(
+                "UNITS DISTANCE MICRONS 2000 ;\nCOMPONENTS 1 ;\n"
+                "- _48770_ CLKBUF_X2 + PLACED ( 100 100 ) N ;\nEND COMPONENTS\n")
+            for name in ("routed.spef", "routed.v", "version.txt", "hold.rpt", "setup.rpt"):
+                (work / name).write_text("slack (MET)\n")
+            for name in ("electrical.rpt", "constraints.rpt"):
+                (work / name).touch()
+            change = "_48770_/Z CLKBUF_X1 CLKBUF_X2"
+            stages = "".join(f"TinyChip stage {s}\n" for s in route.STAGES[:-2])
+            log = work / "route.log"
+            log.write_text(stages + f"TinyChip change {change}\n" + self.log)
+            result = dict(stages=route.STAGES, density=route.density(work / "routed.def"),
+                          feedback=dict(changes=[change]))
+            route.collect(work, result)
+            route.check_measurements(work, result)
+            for edits in ([], [change, change], [change.replace("X2", "X3")]):
+                log.write_text(stages + "".join(f"TinyChip change {c}\n" for c in edits) + self.log)
+                with self.subTest(edits=edits), self.assertRaisesRegex(ValueError, "driver changes"):
+                    route.check_measurements(work, result)
+
     def test_use_extracted_timing_and_both_rule_checks(self):
         data = dict(route.metrics(self.log), constraintsClean=True, electricalClean=True,
                     drc={"status": "passed"})

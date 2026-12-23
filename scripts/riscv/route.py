@@ -130,6 +130,52 @@ def invoke(work, command, result):
                 raise
 
 
+def load_changes(report, verilog):
+    """Select only the failing drivers from the extracted OpenSTA report."""
+    sizes = {"CLKBUF_X1": "CLKBUF_X2", "CLKBUF_X2": "CLKBUF_X3",
+             "BUF_X1": "BUF_X2", "BUF_X2": "BUF_X4", "BUF_X4": "BUF_X8",
+             "BUF_X8": "BUF_X16", "BUF_X16": "BUF_X32"}
+    pins = {line.split()[0] for line in report.splitlines() if line.rstrip().endswith("(VIOLATED)")}
+    require(pins, "No extracted load violations to repair")
+    masters = dict((name, master) for master, name in re.findall(
+        r"^[ \t]*(\w+)\s+([A-Za-z0-9_]+)\s*\(", verilog, re.M))
+    changes = []
+    for pin in sorted(pins):
+        name, _, port = pin.partition("/")
+        master = masters.get(name)
+        if port == "Z" and master in sizes:
+            change = sizes[master]
+        elif port == "Q" and master in ("DFF_X1", "DFF_X2"):
+            change = "+BUF_X4"
+        else:
+            raise ValueError(f"Inspect unsupported driver {pin} in electrical.rpt")
+        changes.append(f"{pin} {master} {change}")
+    return changes
+
+
+def feedback(run, attempt):
+    require(re.fullmatch("[a-f0-9]{32}", attempt), "Invalid feedback attempt")
+    parent = run / "layout" / attempt
+    require(not parent.is_symlink(), "Unexpected feedback path")
+    status = parent / "status.json"
+    digest = sha(status)
+    source = json.loads(status.read_text())
+    require(source["status"] == "violations" and source["repairLoads"] is True
+            and source["electricalClean"] is False and "feedback" not in source,
+            "Expected a first load repair with extracted electrical violations")
+    audit(run, attempt)
+    changes = load_changes((parent / "electrical.rpt").read_text(), (parent / "routed.v").read_text())
+    require(sha(status) == digest, "Layout changed while reading feedback")
+    return dict(attempt=attempt, sourceSha256=digest, changes=changes)
+
+
+def check_feedback(run, result):
+    if "feedback" in result:
+        plan = result["feedback"]
+        require(result["repairLoads"] is True and plan["attempt"] != result["attempt"]
+                and feedback(run, plan["attempt"]) == plan, "Changed layout feedback")
+
+
 def rehearse(work, result):
     # Only mount this fresh attempt. Never execute a path or Tcl file from an imported report.
     arch, image = backend()
@@ -145,8 +191,10 @@ exec stdbuf -oL -eL openroad -no_init -no_splash -threads 4 -exit route.tcl"""
                "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "LIB_SHA=" + LIB_SHA,
                "-e", "TINY_SCHEDULE=" + result["schedule"],
                "-e", "REPAIR_LOADS=" + ("1" if result.get("repairLoads") else "0"),
+               "-e", "TINY_CHANGES=" + " ".join(result.get("feedback", {}).get("changes", [])),
                "-v", f"{work}:/work", "-w", "/work", "--entrypoint", "bash", image, "-c", shell]
     with router_slot():
+        check_feedback(work.parents[1], result)
         # A queued attempt may have waited for another layout for a long time.
         for name, key in ((NETLIST, "netlistSha256"), (CONSTRAINTS, "sdcSha256"),
                           ("route.tcl", "scriptSha256")):
@@ -160,6 +208,8 @@ def collect(work, result):
     require(result["stages"] == STAGES, "Incomplete routing or timing")
     log = (work / "route.log").read_text()
     require(re.findall(r"^TinyChip stage (\w+)$", log, re.M) == STAGES, "Wrong stage sequence")
+    require(re.findall(r"^TinyChip change (.+)$", log, re.M)
+            == result.get("feedback", {}).get("changes", []), "Unexpected driver changes")
     result.update(metrics(log))
     for name in ("routed.def", "routed.spef", "routed.v", "setup.rpt", "hold.rpt"):
         require((work / name).stat().st_size, "Empty " + name)
@@ -191,6 +241,9 @@ def reuse(work, result, previous):
     result.update(stages=source["stages"], platform=source["platform"], image=source["image"],
                   scriptSha256=source["scriptSha256"], repairLoads=source.get("repairLoads", False),
                   reused=previous, sourceSha256=sha(parent / "status.json"))
+    if "feedback" in source:
+        result["feedback"] = source["feedback"]
+        check_feedback(work.parents[1], result)
     collect(work, result)
     for k in ("openroad", "setupNs", "holdNs", "setupTns", "holdTns", "violations",
               "constraintsClean", "electricalClean"):
@@ -322,6 +375,7 @@ def finish(run, work, result):
     require(all(result[k] == v for k, v in inputs(run)[1].items()) and
             sha(work / NETLIST) == result["netlistSha256"] and sha(work / CONSTRAINTS) == SDC and
             sha(work / "route.tcl") == result["scriptSha256"], "Changed inputs during routing")
+    check_feedback(run, result)
     result["status"] = "complete" if clean(result) else "violations"
 
 
@@ -329,6 +383,14 @@ def clean(result):
     return (result["violations"] == 0 and result["drc"]["status"] == "passed"
             and result["constraintsClean"] and result["electricalClean"]
             and min(result[k] for k in ("setupNs", "holdNs", "setupTns", "holdTns")) >= 0)
+
+
+def check_measurements(work, result):
+    measured = dict(stages=result["stages"], density=density(work / "routed.def"))
+    if "feedback" in result:
+        measured["feedback"] = result["feedback"]
+    collect(work, measured)
+    require(all(measured[k] == result[k] for k in measured), "Changed physical measurements")
 
 
 def audit(run, attempt):
@@ -343,9 +405,8 @@ def audit(run, attempt):
     require(sha(work / NETLIST) == result["netlistSha256"] and sha(work / CONSTRAINTS) == SDC
             and sha(work / "route.tcl") == result["scriptSha256"], "Changed layout inputs")
     require({n: sha(work / n) for n in OUTPUTS} == result["files"], "Changed layout output")
-    measured = dict(stages=result["stages"], density=density(work / "routed.def"))
-    collect(work, measured)
-    require(all(measured[k] == result[k] for k in measured), "Changed physical measurements")
+    check_feedback(run, result)
+    check_measurements(work, result)
     stream = json.loads((work / "streamout.json").read_text())
     drc = result["drc"]
     require(stream["schema"] == "intent.riscv.streamout.v1" and stream["status"] == "passed"
@@ -368,7 +429,7 @@ def audit(run, attempt):
     return clean(result)
 
 
-def route(run, attempt, previous=None, repair=False):
+def route(run, attempt, previous=None, repair=False, repair_from=None):
     require(re.fullmatch("[0-9a-f]{32}", run.name) and re.fullmatch("[0-9a-f]{32}", attempt),
             "Invalid design or layout ID")
     parent = run / "layout"
@@ -379,10 +440,12 @@ def route(run, attempt, previous=None, repair=False):
     start = time.monotonic()
     result = dict(schema="intent.riscv.layout.v1", top="TinyChip", signoff=False,
                   corner=CORNER, periodNs=PERIOD_NS, run=run.name, attempt=attempt,
-                  stages=[], status="running", repairLoads=repair)
+                  stages=[], status="running", repairLoads=repair or repair_from is not None)
     try:
         synth, hashes = inputs(run)
         result.update(hashes, scriptSha256=sha(SRC / "route.tcl"))
+        if repair_from is not None:
+            result["feedback"] = feedback(run, repair_from)
         for name, digest in ((NETLIST, hashes["netlistSha256"]), (CONSTRAINTS, SDC),
                              ("route.tcl", result["scriptSha256"])):
             shutil.copyfile((SRC if name == "route.tcl" else synth) / name, work / name)
@@ -416,6 +479,8 @@ if __name__ == "__main__":
     mode.add_argument("--check", action="store_true", help="Audit a completed attempt on disk")
     mode.add_argument("--repair-loads", action="store_true",
                       help="Repair electrical loads after global routing and reroute in a new attempt")
+    mode.add_argument("--repair-from", metavar="ATTEMPT",
+                      help="Use the extracted violations of a load repair to resize or buffer drivers")
     mode.add_argument("--retry-checks", metavar="FAILED_ATTEMPT",
                       help="Recheck a trusted local export after a failed post-route check")
     parser.add_argument("--attempt")
@@ -430,4 +495,5 @@ if __name__ == "__main__":
     if args.check:
         attempt = args.attempt or (run / "layout/latest").read_text().strip()
         sys.exit(0 if audit(run, attempt) else 1)
-    sys.exit(0 if route(run, args.attempt or uuid.uuid4().hex, args.retry_checks, args.repair_loads) else 1)
+    sys.exit(0 if route(run, args.attempt or uuid.uuid4().hex, args.retry_checks,
+                        args.repair_loads, args.repair_from) else 1)
