@@ -119,6 +119,7 @@ openroad -version > version.txt
 exec stdbuf -oL -eL openroad -no_init -no_splash -threads 4 -exit route.tcl"""
     command = ["docker", "run", "--rm", "--init", "--platform", arch, "--network", "none",
                "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp", "-e", "LIB_SHA=" + LIB_SHA,
+               "-e", "TINY_SCHEDULE=" + result["schedule"],
                "-e", "REPAIR_LOADS=" + ("1" if result.get("repairLoads") else "0"),
                "-v", f"{work}:/work", "-w", "/work", "--entrypoint", "bash", image, "-c", shell]
     invoke(work, command, result)

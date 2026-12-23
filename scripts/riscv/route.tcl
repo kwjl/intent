@@ -57,6 +57,12 @@ if {$zero ne "NULL" && [$zero getSigType] eq "GROUND" && ![$zero isSpecial]
 }
 write_db clock.odb
 stage global
+# The two longer-wire placements exhausted the default GRT track budget.
+# Reserve fewer tracks for detailed routing. Congestion still fails the run.
+if {$::env(TINY_SCHEDULE) in {fetch inorder}} {
+    set_global_routing_layer_adjustment metal2-metal3 0.30
+    set_global_routing_layer_adjustment metal4-metal10 0.15
+}
 global_route -verbose -congestion_iterations 40 -congestion_report_file congestion.rpt
 estimate_parasitics -global_routing
 write_db global.odb
