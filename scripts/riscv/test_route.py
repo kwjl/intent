@@ -73,6 +73,23 @@ other/ZN 100 75 25 (MET)"""
         with self.assertRaises(ValueError):
             route.load_changes("", verilog)
 
+    def test_separate_fetch_nand_loads_resize_each_output_once(self):
+        verilog = """ NAND2_X1 _76607_ (.A1(a), .A2(b), .ZN(y));
+ NAND2_X1 _76631_ (.A1(c), .A2(d), .ZN(z));"""
+        report = """max slew
+_76631_/ZN 0.20 0.20 -0.00 (VIOLATED)
+max capacitance
+_76631_/ZN 59.36 93.44 -34.08 (VIOLATED)
+_76607_/ZN 59.36 72.61 -13.25 (VIOLATED)"""
+        self.assertEqual(route.load_changes(report, verilog),
+                         ["_76607_/ZN NAND2_X1 NAND2_X2", "_76631_/ZN NAND2_X1 NAND2_X2"])
+        for pin, master in (("Z", "NAND2_X1"), ("A1", "NAND2_X1"),
+                            ("ZN", "NOR2_X1"), ("ZN", "NAND2_X2")):
+            with self.subTest(pin=pin, master=master), self.assertRaisesRegex(
+                    ValueError, "unsupported driver"):
+                route.load_changes(report.replace("/ZN", "/" + pin),
+                                   verilog.replace("NAND2_X1", master))
+
     def test_feedback_requires_an_audited_source_and_matching_plan(self):
         with TemporaryDirectory() as tmp:
             run = Path(tmp)

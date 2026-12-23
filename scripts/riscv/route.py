@@ -145,6 +145,8 @@ def load_changes(report, verilog):
         master = masters.get(name)
         if port == "Z" and master in sizes:
             change = sizes[master]
+        elif port == "ZN" and master == "NAND2_X1":
+            change = "NAND2_X2"
         elif port == "Q" and master in ("DFF_X1", "DFF_X2"):
             change = "+BUF_X4"
         else:
