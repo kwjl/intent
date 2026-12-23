@@ -11,13 +11,13 @@ verify() {
   echo "$1  $2" | shasum -a 256 -c -
 }
 
-lean=lean-4.29.0-darwin_aarch64
+lean="lean-4.29.0-darwin_aarch64"
 if [[ ! -f "$lean.tar.zst" ]]; then
   gh release download v4.29.0 -R github.com/leanprover/lean4 -p "$lean.tar.zst"
 fi
 verify 74309b8f2312f0e8608e0281fd47b08d213bcd53f3c2099fcd10ce3a1a46f0c8 "$lean.tar.zst"
 if [[ ! -x "$lean/bin/lean" ]]; then zstd -dc "$lean.tar.zst" | tar xf -; fi
-sail=sail-riscv-Mac-arm64
+sail="sail-riscv-Mac-arm64"
 if [[ ! -f "$sail.tar.gz" ]]; then
   gh release download 0.17.1 -R github.com/riscv/sail-riscv -p "$sail.tar.gz"
 fi
