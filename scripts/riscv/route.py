@@ -223,11 +223,19 @@ def clock_loads(replay):
 
 
 def check_drc(work, drc):
-    rules = drc["rules"]
+    # Streamout can successfully reopen the GDS even if the deck could not run.
+    status = drc.get("status")
+    if status in ("error", "unrun"):
+        problem = "did not run" if status == "unrun" else "could not finish"
+        raise ValueError(f"GDS export passed. KLayout DRC {problem}. Inspect streamout.log "
+                         "and streamout.json before retrying checks.")
+    rules = drc.get("rules")
+    report = work / "TinyChip.lyrdb"
     require(isinstance(rules, dict) and all(type(n) is int and n > 0 for n in rules.values())
-            and type(drc["violations"]) is int and sum(rules.values()) == drc["violations"]
-            and drc["status"] == ("failed" if rules else "passed")
-            and sha(work / "TinyChip.lyrdb") == drc["reportSha256"], "Incomplete research DRC")
+            and type(drc.get("violations")) is int and sum(rules.values()) == drc["violations"]
+            and status == ("failed" if rules else "passed")
+            and report.is_file() and report.stat().st_size > 0
+            and sha(report) == drc.get("reportSha256"), "Incomplete research DRC")
 
 
 def finish(run, work, result):

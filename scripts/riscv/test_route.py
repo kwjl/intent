@@ -69,6 +69,23 @@ END COMPONENTS
             with self.assertRaises(ValueError):
                 route.check_drc(work, drc)
 
+    def test_gds_export_alone_cannot_pass_drc(self):
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            for status, issue in (("error", "could not finish"), ("unrun", "did not run")):
+                with self.subTest(status=status), self.assertRaisesRegex(
+                        ValueError, f"GDS export passed. KLayout DRC {issue}"):
+                    route.check_drc(work, dict(status=status, violations=None))
+            report = work / "TinyChip.lyrdb"
+            drc = dict(status="passed", rules={}, violations=0)
+            with self.assertRaisesRegex(ValueError, "Incomplete research DRC"):
+                route.check_drc(work, drc)
+            report.touch()
+            with self.assertRaisesRegex(ValueError, "Incomplete research DRC"):
+                route.check_drc(work, dict(drc, reportSha256=route.sha(report)))
+            report.write_text("checked with no markers")
+            route.check_drc(work, dict(drc, reportSha256=route.sha(report)))
+
     def test_only_intentional_clock_outputs_can_be_open(self):
         with TemporaryDirectory() as tmp:
             work = Path(tmp)
