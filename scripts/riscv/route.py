@@ -1,5 +1,6 @@
 """Rehearse physical implementation of a verified TinyChip block on open Nangate45."""
 import argparse
+from collections import Counter
 import json
 import math
 import os
@@ -12,7 +13,9 @@ import subprocess
 import sys
 import time
 import uuid
+import xml.etree.ElementTree as ET
 
+import streamout
 from firesim import sha
 from implementation import verified_inputs
 from measure import SRC, require
@@ -222,6 +225,29 @@ def clock_loads(replay):
     return config
 
 
+def marker_counts(report):
+    """Recount the pinned FreePDK45 deck's flat categories from KLayout's XML."""
+    try:
+        root = ET.parse(report).getroot()
+    except ET.ParseError as exc:
+        raise ValueError("Malformed KLayout report") from exc
+    items = root.findall("items")
+    names = {node.text for node in root.findall("categories/category/name")}
+    require(root.tag == "report-database" and root.findtext("top-cell") == streamout.TOP
+            and root.findtext("generator") == "klayout_drc.py" and len(items) == 1
+            and names and all(names), "Wrong or incomplete KLayout report")
+    counts = Counter()
+    for item in items[0]:
+        # KLayout quotes a literal dot in a category such as 'METAL1.2'.
+        category = item.findtext("category", "")
+        if len(category) >= 2 and category[0] == category[-1] == "'":
+            category = category[1:-1]
+        require(item.tag == "item" and len(item.findall("category")) == 1
+                and category in names, "Unknown KLayout marker")
+        counts[category] += 1
+    return counts
+
+
 def check_drc(work, drc):
     # Streamout can successfully reopen the GDS even if the deck could not run.
     status = drc.get("status")
@@ -230,12 +256,15 @@ def check_drc(work, drc):
         raise ValueError(f"GDS export passed. KLayout DRC {problem}. Inspect streamout.log "
                          "and streamout.json before retrying checks.")
     rules = drc.get("rules")
-    report = work / "TinyChip.lyrdb"
+    report = work / streamout.REPORT
     require(isinstance(rules, dict) and all(type(n) is int and n > 0 for n in rules.values())
             and type(drc.get("violations")) is int and sum(rules.values()) == drc["violations"]
             and status == ("failed" if rules else "passed")
+            and drc.get("report") == report.name
+            and drc.get("deckSha256") == streamout.HASHES[streamout.DECK]
             and report.is_file() and report.stat().st_size > 0
             and sha(report) == drc.get("reportSha256"), "Incomplete research DRC")
+    require(marker_counts(report) == rules, "KLayout markers disagree with DRC summary")
 
 
 def finish(run, work, result):

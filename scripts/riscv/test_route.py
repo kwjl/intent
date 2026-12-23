@@ -6,6 +6,19 @@ from unittest.mock import patch
 import json
 
 import route
+import streamout
+
+
+def marker_report(*rules):
+    items = "".join(f"<item><category>{rule}</category></item>" for rule in rules)
+    return ("<report-database><generator>klayout_drc.py</generator><top-cell>TinyChip</top-cell>"
+            "<categories><category><name>METAL5_ANTENNA</name></category>"
+            "<category><name>METAL1.2</name></category></categories>"
+            f"<items>{items}</items></report-database>")
+
+
+def drc_receipt(**fields):
+    return dict(report=streamout.REPORT, deckSha256=streamout.HASHES[streamout.DECK], **fields)
 
 
 class LayoutTest(TestCase):
@@ -57,9 +70,9 @@ END COMPONENTS
         with TemporaryDirectory() as tmp:
             work = Path(tmp)
             report = work / "TinyChip.lyrdb"
-            report.write_text("antenna findings")
-            drc = dict(status="failed", violations=13, rules={"METAL5_ANTENNA": 13},
-                       reportSha256=route.sha(report))
+            report.write_text(marker_report(*(["METAL5_ANTENNA"] * 13)))
+            drc = drc_receipt(status="failed", violations=13, rules={"METAL5_ANTENNA": 13},
+                              reportSha256=route.sha(report))
             route.check_drc(work, drc)
             for change in (dict(status="passed", violations=0), dict(violations=1),
                            dict(rules={"short": -1, "METAL5_ANTENNA": 14})):
@@ -77,14 +90,34 @@ END COMPONENTS
                         ValueError, f"GDS export passed. KLayout DRC {issue}"):
                     route.check_drc(work, dict(status=status, violations=None))
             report = work / "TinyChip.lyrdb"
-            drc = dict(status="passed", rules={}, violations=0)
+            drc = drc_receipt(status="passed", rules={}, violations=0)
             with self.assertRaisesRegex(ValueError, "Incomplete research DRC"):
                 route.check_drc(work, drc)
             report.touch()
             with self.assertRaisesRegex(ValueError, "Incomplete research DRC"):
                 route.check_drc(work, dict(drc, reportSha256=route.sha(report)))
-            report.write_text("checked with no markers")
+            report.write_text(marker_report())
             route.check_drc(work, dict(drc, reportSha256=route.sha(report)))
+
+    def test_drc_recounts_markers_even_with_a_matching_report_digest(self):
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            report = work / streamout.REPORT
+            report.write_text(marker_report("'METAL1.2'"))
+            drc = drc_receipt(status="failed", rules={"METAL1.2": 1}, violations=1,
+                              reportSha256=route.sha(report))
+            route.check_drc(work, drc)
+            for change in (dict(status="passed", rules={}, violations=0),
+                           dict(rules={"METAL5_ANTENNA": 1}), dict(report="other.lyrdb"),
+                           dict(deckSha256="0" * 64)):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    route.check_drc(work, {**drc, **change})
+            for invalid in ("truncated", marker_report().replace("TinyChip", "Other"),
+                            marker_report("unknown"), marker_report().replace("<items></items>", "")):
+                report.write_text(invalid)
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    route.check_drc(work, drc_receipt(status="passed", rules={}, violations=0,
+                                                      reportSha256=route.sha(report)))
 
     def test_only_intentional_clock_outputs_can_be_open(self):
         with TemporaryDirectory() as tmp:
