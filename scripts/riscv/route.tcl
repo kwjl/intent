@@ -65,7 +65,30 @@ if {[info exists ::env(REPAIR_LOADS)] && $::env(REPAIR_LOADS) eq "1"} {
     # Update the guides after resizing and buffering, before detailed routing.
     report_check_types -violators -max_capacitance -max_slew -max_fanout > before-repair.rpt
     global_route -start_incremental
-    repair_design -cap_margin 30 -slew_margin 15
+    # FreePDK45 flagged long metal5 runs between block inputs and their first
+    # gates. Keep the first receiver near each pin, including the CTS root feed.
+    # Initialize the legalizer before OpenROAD places the new buffers.
+    detailed_placement
+    set block [ord::get_db_block]
+    set dbu [$block getDbUnitsPerMicron]
+    set core [$block getCoreArea]
+    set index 0
+    foreach bt [$block getBTerms] {
+        if {[$bt getIoType] ne "INPUT"} {continue}
+        set pin [$bt getName]
+        set net [$bt getNet]
+        lassign [$bt getFirstPinLocation] placed x y
+        if {!$placed} {error "Missing input pin $pin"}
+        set px [expr {double(max([$core xMin]+3*$dbu, min([$core xMax]-3*$dbu, $x)))/$dbu}]
+        set py [expr {double(max([$core yMin]+3*$dbu, min([$core yMax]-3*$dbu, $y)))/$dbu}]
+        set cell [expr {$pin eq "clock" ? "CLKBUF_X3" : "BUF_X2"}]
+        puts "Buffer $pin at $px $py"
+        incr index
+        insert_buffer -buffer_name input_buf_$index -net_name input_net_$index \
+            -net [$net getName] -buffer_cell $cell -location [list $px $py]
+    }
+    repair_design -cap_margin 40 -slew_margin 20
+    repair_timing -hold -hold_margin 0.06 -max_buffer_percent 60
     detailed_placement
     check_placement -verbose
     global_connect

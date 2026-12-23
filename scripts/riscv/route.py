@@ -221,6 +221,14 @@ def clock_loads(replay):
     return config
 
 
+def check_drc(work, drc):
+    rules = drc["rules"]
+    require(isinstance(rules, dict) and all(type(n) is int and n > 0 for n in rules.values())
+            and type(drc["violations"]) is int and sum(rules.values()) == drc["violations"]
+            and drc["status"] == ("failed" if rules else "passed")
+            and sha(work / "TinyChip.lyrdb") == drc["reportSha256"], "Incomplete research DRC")
+
+
 def finish(run, work, result):
     result["density"] = density(work / "routed.def")
     result["routedHashes"] = {name: sha(work / name) for name in ROUTED}
@@ -243,9 +251,7 @@ def finish(run, work, result):
             and gds["defSha256"] == sha(work / "routed.def")
             and gds["gdsSha256"] == sha(work / "TinyChip.gds"), "GDS export mismatch")
     result["drc"] = gds["drc"]
-    require(gds["drc"]["status"] in ("passed", "failed") and
-            (gds["drc"]["status"] == "passed") == (gds["drc"]["violations"] == 0) and
-            sha(work / "TinyChip.lyrdb") == gds["drc"]["reportSha256"], "Incomplete research DRC")
+    check_drc(work, result["drc"])
     result["files"] = {name: sha(work / name) for name in OUTPUTS}
     require(all(result["files"][n] == result["routedHashes"][n] for n in ROUTED),
             "Routing outputs changed during verification")
@@ -282,9 +288,8 @@ def audit(run, attempt):
             and stream["signoff"] is False and stream["top"] == "TinyChip"
             and stream["defSha256"] == result["files"]["routed.def"]
             and stream["gdsSha256"] == result["files"]["TinyChip.gds"]
-            and stream["drc"] == drc and drc["status"] in ("passed", "failed")
-            and (drc["status"] == "passed") == (drc["violations"] == 0)
-            and sha(work / "TinyChip.lyrdb") == drc["reportSha256"], "Changed GDS or DRC")
+            and stream["drc"] == drc, "Changed GDS or DRC")
+    check_drc(work, drc)
     replay = work / "replay"
     checked = result["replay"]
     require(sha(replay / NETLIST) == result["files"]["routed.v"] == checked["netlistSha256"]

@@ -53,6 +53,22 @@ END COMPONENTS
             with self.assertRaises(ValueError):
                 route.density(source)
 
+    def test_antenna_markers_cannot_be_hidden_by_zero_router_violations(self):
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            report = work / "TinyChip.lyrdb"
+            report.write_text("antenna findings")
+            drc = dict(status="failed", violations=13, rules={"METAL5_ANTENNA": 13},
+                       reportSha256=route.sha(report))
+            route.check_drc(work, drc)
+            for change in (dict(status="passed", violations=0), dict(violations=1),
+                           dict(rules={"short": -1, "METAL5_ANTENNA": 14})):
+                with self.assertRaises(ValueError):
+                    route.check_drc(work, {**drc, **change})
+            report.write_text("")
+            with self.assertRaises(ValueError):
+                route.check_drc(work, drc)
+
     def test_only_intentional_clock_outputs_can_be_open(self):
         with TemporaryDirectory() as tmp:
             work = Path(tmp)
